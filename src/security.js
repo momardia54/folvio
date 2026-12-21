@@ -81,3 +81,66 @@ export function permissions(collection, folders, id) {
   }
   return result;
 }
+// Secrets the Worker must read back (SMTP passwords, webhook secrets) are sealed with
+// AES-GCM. The context ties each value to its owner so ciphertexts cannot be swapped.
+async function sealingKey(e) {
+  const raw = await hmac(
+    e.SESSION_SECRET || e.ADMIN_PASSWORD,
+    "folvio:seal:v1",
+    true,
+  );
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+const unhex = (s) =>
+  new Uint8Array((s.match(/../g) || []).map((x) => parseInt(x, 16)));
+export async function seal(e, context, value) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: encoder.encode(context) },
+    await sealingKey(e),
+    encoder.encode(value),
+  );
+  return hex(iv) + "." + hex(data);
+}
+// Returns null when the signing secret changed since the value was sealed.
+export async function unseal(e, context, sealed) {
+  try {
+    const [iv, data] = sealed.split(".");
+    return new TextDecoder().decode(
+      await crypto.subtle.decrypt(
+        {
+          name: "AES-GCM",
+          iv: unhex(iv),
+          additionalData: encoder.encode(context),
+        },
+        await sealingKey(e),
+        unhex(data),
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
+export function emailAddress(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (
+    text.length > 254 ||
+    !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(
+      text,
+    )
+  )
+    fail(400, "Enter a valid email address.");
+  return text;
+}
+export function emailList(value, max) {
+  if (!Array.isArray(value) || value.length > max)
+    fail(400, `Enter a list of up to ${max} email addresses.`);
+  return [
+    ...new Map(
+      value.map(emailAddress).map((x) => [x.toLowerCase(), x]),
+    ).values(),
+  ];
+}

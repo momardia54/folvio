@@ -18,6 +18,10 @@ export class Miniflare {
           names.push("0002_collection_revisions.sql");
         if (sql.includes("CREATE TABLE folder_links"))
           names.push("0003_folder_links.sql");
+        if (sql.includes("CREATE TABLE workspaces"))
+          names.push("0004_workspaces.sql");
+        if (sql.includes("CREATE TABLE events"))
+          names.push("0005_events.sql");
         for (const name of names)
           database
             .prepare("INSERT OR IGNORE INTO d1_migrations(name) VALUES (?)")

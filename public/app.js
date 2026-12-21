@@ -1,3 +1,4 @@
+import * as space from "./workspace.js";
 const app = document.querySelector("#app"),
   dialog = document.querySelector("#dialog");
 const escape = (s) =>
@@ -16,8 +17,15 @@ let username = "",
   tab = "files",
   filesAfter = "",
   allFiles = [],
-  busy = false;
-const logo = '<div class="logo"><span class="mark">ƒ</span> Folvio</div>';
+  busy = false,
+  spaces = [],
+  workspace = localStorage.getItem("workspace") || "default";
+const logo =
+  '<div class="logo"><svg class="mark" viewBox="0 0 88 88" width="34" height="34" aria-hidden="true" focusable="false"><rect class="logo-tile" width="88" height="88" rx="22"/><path class="logo-f" d="M24 65V25h40v10H36v7h23v10H36v13H24Z"/><path class="logo-accent" d="M50 57h14v8H50z"/></svg> Folvio</div>';
+const emails = (text) =>
+  String(text || "")
+    .split(/[\s,;]+/)
+    .filter(Boolean);
 const bytes = (n) =>
   n >= 1e9
     ? (n / 1e9).toFixed(2) + " GB"
@@ -51,24 +59,108 @@ function bind(id, event, fn) {
     }
   });
 }
-function modal(title, content, submit) {
-  dialog.innerHTML = `<form id="modal-form"><h2>${escape(title)}</h2>${content}<p class="error" id="modal-error"></p><div class="actions"><button class="primary">Save</button><button type="button" id="cancel">Cancel</button></div></form>`;
+function modal(title, content, submit, label = "Save", options = {}) {
+  dialog.innerHTML = `<form id="modal-form"><h2>${escape(title)}</h2>${content}<p class="error" id="modal-error"></p><div class="actions">${label === null ? "" : `<button class="primary${options.danger ? " danger" : ""}">${escape(label)}</button>`}<button type="button" id="cancel">${label === null ? "Close" : "Cancel"}</button></div></form>`;
   dialog.showModal();
   bind("cancel", "click", () => dialog.close());
   document.querySelector("#modal-form").onsubmit = async (e) => {
     e.preventDefault();
+    const send = e.target.querySelector(".primary");
+    if (send) send.disabled = true;
     try {
       await submit(new FormData(e.target));
       dialog.close();
     } catch (error) {
       document.querySelector("#modal-error").textContent = error.message;
+      if (send) send.disabled = false;
     }
   };
 }
+function secretModal(title, intro, value) {
+  modal(
+    title,
+    `<p>${intro}</p><div class="linkbox">${escape(value)}</div><button type="button" id="copy-secret">Copy</button>`,
+    async () => {},
+  );
+  bind("copy-secret", "click", async () => {
+    await navigator.clipboard.writeText(value);
+    notice("Copied");
+  });
+}
+const nav = [
+  ["collections", "▣", "Collections"],
+  ["notifications", "◎", "Notifications"],
+  ["webhooks", "⇄", "Webhooks"],
+  ["activity", "≡", "Activity"],
+  ["api", "⌘", "API keys"],
+  ["settings", "◈", "Workspace settings"],
+];
+const helper = {
+  api,
+  bind,
+  modal,
+  notice,
+  escape,
+  shell,
+  emails,
+  secretModal,
+  get workspace() {
+    return workspace;
+  },
+  get spaces() {
+    return spaces;
+  },
+  async reload() {
+    await loadSpaces();
+  },
+  async leave(id = "default") {
+    await loadSpaces(id);
+    return list();
+  },
+  list: () => list(),
+};
+async function loadSpaces(prefer) {
+  spaces = await api("workspaces");
+  const wanted = prefer || workspace;
+  workspace = spaces.some((w) => w.id === wanted) ? wanted : spaces[0]?.id;
+  localStorage.setItem("workspace", workspace);
+}
+function newWorkspace() {
+  modal(
+    "New workspace",
+    '<p class="muted">A workspace keeps the collections, email settings, webhooks and activity of one company apart.</p><label>Name<input name="name" required maxlength="100" autofocus placeholder="Northlight Studio"></label>',
+    async (data) => {
+      const made = await api("workspaces", "POST", { name: data.get("name") });
+      await loadSpaces(made.id);
+      await list();
+    },
+    "Create workspace",
+  );
+}
 function shell(content, active = "collections") {
-  app.innerHTML = `<aside class="sidebar">${logo}<nav><button id="nav-collections" class="${active === "collections" ? "active" : ""}">▣ Collections</button><button id="nav-api" class="${active === "api" ? "active" : ""}">⌘ API keys</button></nav><div class="account"><div><strong>${escape(username)}</strong><small>Administrator</small></div><button id="theme">◐ Theme</button> <button id="logout">Log out</button></div></aside><main class="main">${content}</main>`;
+  const sel = (w) =>
+    `<option value="${escape(w.id)}" ${w.id === workspace ? "selected" : ""}>${escape(w.name)}</option>`;
+  app.innerHTML = `<aside class="sidebar">${logo}<div class="switcher"><label for="workspace">Workspace</label><select id="workspace">${spaces.map(sel).join("")}<option value="__new">＋ New workspace</option></select></div><nav>${nav.map(([id, glyph, label]) => `<button id="nav-${id}" class="${active === id ? "active" : ""}"><span class="glyph" aria-hidden="true">${glyph}</span>${label}</button>`).join("")}</nav><div class="account"><div><strong>${escape(username)}</strong><small>Administrator</small></div><button id="theme">◐ Theme</button> <button id="logout">Log out</button></div></aside><main class="main">${content}</main>`;
+  const picker = document.querySelector("#workspace");
+  picker.onchange = async () => {
+    const wanted = picker.value;
+    picker.value = workspace;
+    if (busy) return notice("Wait for uploads to finish.");
+    if (wanted === "__new") return newWorkspace();
+    try {
+      workspace = wanted;
+      localStorage.setItem("workspace", wanted);
+      await list();
+    } catch (error) {
+      notice(error.message);
+    }
+  };
   bind("nav-collections", "click", () => list());
+  bind("nav-notifications", "click", () => space.notifications(helper));
+  bind("nav-webhooks", "click", () => space.webhooks(helper));
+  bind("nav-activity", "click", () => space.activity(helper));
   bind("nav-api", "click", keys);
+  bind("nav-settings", "click", () => space.settings(helper));
   bind("theme", "click", () => {
     document.body.classList.toggle("dark");
     localStorage.setItem(
@@ -85,6 +177,7 @@ async function login() {
   const session = await api("session");
   if (session.username) {
     username = session.username;
+    await loadSpaces();
     return list();
   }
   app.innerHTML = `<main class="login">${logo}<h1>${session.configured ? "Sign in to Folvio" : "One last step"}</h1><p class="muted">${session.configured ? "Your collections, files, and clients in one place." : "Add ADMIN_USERNAME and ADMIN_PASSWORD as Worker secrets in Cloudflare, then refresh this page."}</p>${session.configured ? '<form id="login"><label>Username<input name="username" autocomplete="username" required autofocus></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><p class="error" id="login-error"></p><button class="primary">Sign in</button></form>' : '<button id="refresh">Check again</button>'}</main>`;
@@ -105,7 +198,11 @@ async function login() {
 }
 async function list(after = "", previous = []) {
   current = null;
-  const page = await api("collections" + (after ? "?after=" + after : "")),
+  const page = await api(
+      "collections?workspace=" +
+        encodeURIComponent(workspace) +
+        (after ? "&after=" + after : ""),
+    ),
     more = page.length > 50,
     items = [...previous, ...page.slice(0, 50)];
   shell(
@@ -138,7 +235,7 @@ function wizard(next = 0) {
   const checked = (k) => (draft[k] ? "checked" : "");
   let content =
     step === 0
-      ? `<label>Collection name<input name="name" required value="${escape(draft.name)}" placeholder="Harbor Studio"></label><label>Description<textarea name="description">${escape(draft.description)}</textarea></label>`
+      ? `<label>Collection name<input name="name" required value="${escape(draft.name)}" placeholder="Harbor Studio"></label><label>Description<textarea name="description">${escape(draft.description)}</textarea></label><label>Client emails (optional)<textarea name="clients" placeholder="one address per line">${escape(draft.clients)}</textarea><small>You can email these people an upload link later. Up to 20.</small></label>`
       : step === 1
         ? `<label>Collection password (optional)<input name="password" type="password" value="${escape(draft.password)}" autocomplete="new-password"></label><label>Expires (optional)<input name="expiry" type="datetime-local" value="${escape(draft.expiry)}"></label><label>Storage limit (MB)<input name="quota_mb" type="number" min="1" max="8000" value="${draft.quota_mb || 1000}" required></label><label>Maximum file size (MB)<input name="file_mb" type="number" min="1" max="2000" value="${draft.file_mb || 100}" required></label>`
         : step === 2
@@ -163,8 +260,13 @@ function wizard(next = 0) {
       for (const k of ["upload", "create_folder", "rename_own"])
         draft[k] = e.target.elements[k].checked;
     if (step < 4) return wizard(step + 1);
-    e.target.querySelector(".primary").disabled = true;
-    const created = await api("collections", "POST", {
+    const send = e.target.querySelector(".primary");
+    send.disabled = true;
+    let created;
+    try {
+      created = await api("collections", "POST", {
+      workspace,
+      clients: emails(draft.clients),
       name: draft.name,
       description: draft.description,
       password: draft.password || "",
@@ -175,6 +277,10 @@ function wizard(next = 0) {
       create_folder: draft.create_folder,
       rename_own: draft.rename_own,
     });
+    } catch (error) {
+      send.disabled = false;
+      throw error;
+    }
     const saved = new Map();
     try {
       for (const f of draftFolders) {
@@ -277,6 +383,11 @@ async function openCollection(id) {
 }
 async function refresh() {
   current = await api(base);
+  if (!publicMode && current.workspace && current.workspace !== workspace) {
+    workspace = current.workspace;
+    localStorage.setItem("workspace", workspace);
+    if (!spaces.some((w) => w.id === workspace)) await loadSpaces(workspace);
+  }
   if (folder && !current.folders.some((f) => f.id === folder)) folder = null;
   if (publicMode && !folder) folder = current.folder_root || null;
   await renderCollection();
@@ -293,11 +404,13 @@ function tree(parent = null, depth = 0) {
 async function renderCollection() {
   const f = current.folders.find((x) => x.id === folder),
     perm = f?.permissions || current.permissions;
-  const content = `<header class="top"><div><h1>${escape(current.name)}</h1><span class="muted">${escape(current.description)}</span></div>${!publicMode ? '<button id="share">Share collection ↗</button>' : ""}</header>${!publicMode ? `<div class="tabs"><button id="files-tab" class="${tab === "files" ? "active" : ""}">Files & folders</button><button id="settings-tab" class="${tab === "settings" ? "active" : ""}">Collection settings</button></div>` : ""}${tab === "settings" ? '<div id="settings"></div>' : `<div class="split"><section class="panel tree"><h2>Folders</h2><button data-folder="${current.folder_root || ""}" class="${folder === (current.folder_root || null) ? "selected" : ""}">▱ ${escape(current.name)}</button>${tree(current.folder_root || null)}${!publicMode || perm.create_folder ? '<button id="add-folder">＋ Add folder here</button>' : ""}</section><section class="panel"><div class="top"><h2>${escape(f?.name || "Collection root")}</h2><div class="actions">${!publicMode && f ? '<button id="folder-link">Create upload link</button><button id="folder-links">Manage links</button>' : ""}${f && (!publicMode || (f.own && perm.rename_own)) ? '<button id="edit-folder">' + (publicMode ? "Rename" : "Manage folder") + "</button>" : ""}</div></div>${!publicMode || perm.upload ? '<div class="upload"><label for="upload">Add files to this folder</label><input id="upload" type="file" multiple><small>Files upload securely through Folvio. Maximum ' + bytes(current.max_file) + ' each.</small><progress id="progress" value="0" max="100" hidden></progress><small id="upload-status"></small></div>' : '<p class="muted">This folder is read-only.</p>'}<div id="file-list"></div></section></div>`}`;
+  const content = `<header class="top"><div><h1>${escape(current.name)}</h1><span class="muted">${escape(current.description)}</span></div>${!publicMode ? '<div class="actions"><button id="request">Request files</button><button id="share">Share collection ↗</button></div>' : ""}</header>${!publicMode ? `<div class="tabs"><button id="files-tab" class="${tab === "files" ? "active" : ""}">Files & folders</button><button id="settings-tab" class="${tab === "settings" ? "active" : ""}">Collection settings</button></div>` : ""}${tab === "settings" ? '<div id="settings"></div>' : `<div class="split"><section class="panel tree"><h2>Folders</h2><button data-folder="${current.folder_root || ""}" class="${folder === (current.folder_root || null) ? "selected" : ""}">▱ ${escape(current.name)}</button>${tree(current.folder_root || null)}${!publicMode || perm.create_folder ? '<button id="add-folder">＋ Add folder here</button>' : ""}</section><section class="panel"><div class="top"><h2>${escape(f?.name || "Collection root")}</h2><div class="actions">${!publicMode && f ? '<button id="folder-request">Request files</button><button id="folder-link">Create upload link</button><button id="folder-links">Manage links</button>' : ""}${f && (!publicMode || (f.own && perm.rename_own)) ? '<button id="edit-folder">' + (publicMode ? "Rename" : "Manage folder") + "</button>" : ""}</div></div>${!publicMode || perm.upload ? '<div class="upload"><label for="upload">Add files to this folder</label><input id="upload" type="file" multiple><small>Files upload securely through Folvio. Maximum ' + bytes(current.max_file) + ' each.</small><progress id="progress" value="0" max="100" hidden></progress><small id="upload-status"></small></div>' : '<p class="muted">This folder is read-only.</p>'}<div id="file-list"></div></section></div>`}`;
   if (publicMode)
     app.innerHTML = `<main class="public">${logo}${content}</main>`;
   else shell(content);
   bind("share", "click", share);
+  bind("request", "click", () => requestFiles(null));
+  bind("folder-request", "click", () => requestFiles(f));
   bind("files-tab", "click", () => {
     tab = "files";
     return renderCollection();
@@ -496,7 +609,7 @@ function editFolder(f) {
 }
 function settingsForm() {
   document.querySelector("#settings").innerHTML =
-    `<form class="panel form" id="settings-form"><label>Name<input name="name" value="${escape(current.name)}" required></label><label>Description<textarea name="description">${escape(current.description)}</textarea></label><label>New password<input name="password" type="password" autocomplete="new-password"><small>Leave blank to keep the current password.</small></label><label class="check"><input type="checkbox" name="clear_password">Remove collection password</label><label>Expiration<input name="expiry" type="datetime-local" value="${current.expires ? new Date(current.expires - new Date(current.expires).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ""}"></label><label>Storage limit (MB)<input name="quota" type="number" min="1" max="8000" value="${current.quota / 1e6}" required></label><label>Maximum file size (MB)<input name="max_file" type="number" min="1" max="2000" value="${current.max_file / 1e6}" required></label>${["upload", "create_folder", "rename_own"].map((k, i) => `<label class="check"><input type="checkbox" name="${k}" ${current[k] ? "checked" : ""}>${["Allow uploads", "Allow recipient folder creation", "Allow recipients to rename their own folders"][i]}</label>`).join("")}<button class="primary">Save settings</button><small>Your public URL stays the same.</small></form>`;
+    `<form class="panel form" id="settings-form"><label>Name<input name="name" value="${escape(current.name)}" required></label><label>Description<textarea name="description">${escape(current.description)}</textarea></label><label>Client emails<textarea name="clients" placeholder="one address per line">${escape((current.clients || []).join("\n"))}</textarea><small>Up to 20. Used when you choose Request files.</small></label><label>Workspace<select name="workspace">${spaces.map((w) => `<option value="${escape(w.id)}" ${w.id === current.workspace ? "selected" : ""}>${escape(w.name)}</option>`).join("")}</select><small>Moving a collection keeps its link and files.</small></label><label>New password<input name="password" type="password" autocomplete="new-password"><small>Leave blank to keep the current password.</small></label><label class="check"><input type="checkbox" name="clear_password">Remove collection password</label><label>Expiration<input name="expiry" type="datetime-local" value="${current.expires ? new Date(current.expires - new Date(current.expires).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ""}"></label><label>Storage limit (MB)<input name="quota" type="number" min="1" max="8000" value="${current.quota / 1e6}" required></label><label>Maximum file size (MB)<input name="max_file" type="number" min="1" max="2000" value="${current.max_file / 1e6}" required></label>${["upload", "create_folder", "rename_own"].map((k, i) => `<label class="check"><input type="checkbox" name="${k}" ${current[k] ? "checked" : ""}>${["Allow uploads", "Allow recipient folder creation", "Allow recipients to rename their own folders"][i]}</label>`).join("")}<button class="primary">Save settings</button><small>Your public URL stays the same.</small></form>`;
   bind("settings-form", "submit", async (e) => {
     e.preventDefault();
     const d = new FormData(e.target),
@@ -508,9 +621,17 @@ function settingsForm() {
         expires: d.get("expiry") ? new Date(d.get("expiry")).getTime() : null,
       };
     for (const k of ["upload", "create_folder", "rename_own"]) b[k] = d.has(k);
+    b.clients = emails(d.get("clients"));
+    const moved = d.get("workspace") !== current.workspace;
+    if (moved) b.workspace = d.get("workspace");
     if (d.get("password") || d.has("clear_password"))
       b.password = d.has("clear_password") ? "" : d.get("password");
     await api(base, "PATCH", b);
+    if (moved) {
+      await loadSpaces(b.workspace);
+      notice("Collection moved to " + spaces.find((w) => w.id === workspace).name);
+      return list();
+    }
     notice("Settings saved");
     await refresh();
   });
@@ -519,6 +640,22 @@ async function manageFolderLinks() {
   const links=(await api(base+"/links")).filter(link=>link.folder===folder);
   modal("Directory upload links",links.map(link=>`<div class="row"><code>${escape(location.origin+"/s/"+link.token)}</code><button type="button" data-revoke-link="${link.token}" class="danger">Revoke</button></div>`).join("")||'<p class="muted">No links for this directory yet.</p>',async()=>{});
   document.querySelectorAll('[data-revoke-link]').forEach(el=>el.onclick=async()=>{try{await api(base+'/links/'+el.dataset.revokeLink,'DELETE');dialog.close();await manageFolderLinks()}catch(error){notice(error.message)}});
+}
+function requestFiles(f) {
+  modal(
+    "Request files",
+    `<p>Email a link where clients can upload files. The collection password is never included.</p><p class="folder-line">Folder: <strong>${escape(f ? f.name : "Whole collection")}</strong></p><label>Send to<textarea name="to" required placeholder="one address per line">${escape((current.clients || []).join("\n"))}</textarea><small>Up to 20 addresses.</small></label><label>Message (optional)<textarea name="message" maxlength="2000" placeholder="Hi, please send the signed contract and the logo files."></textarea></label>`,
+    async (data) => {
+      const to = emails(data.get("to"));
+      await api(base + "/requests", "POST", {
+        to,
+        folder: f ? f.id : null,
+        message: data.get("message").trim(),
+      });
+      notice(`Request queued for ${to.length} ${to.length === 1 ? "person" : "people"}`);
+    },
+    "Send request",
+  );
 }
 function share(token) {
   const url =
@@ -585,25 +722,31 @@ async function upload(e) {
   }
 }
 async function keys() {
-  const list = await api("keys");
+  const list = await api("keys?workspace=" + encodeURIComponent(workspace)),
+    name = spaces.find((w) => w.id === workspace)?.name || "this workspace";
   shell(
-    `<header class="top"><div><h1>API keys</h1><span class="muted">Automate collections, folders, and uploads.</span></div><button class="primary" id="new-key">Create key</button></header><div class="panel"><p>Use <code>Authorization: Bearer fv_…</code> with <code>/api/collections</code>. Keys grant full administrator access. Keep them on your server.</p>${list.map((k) => `<div class="row"><strong>${escape(k.name)}</strong><button class="danger" data-revoke="${k.id}">Revoke</button></div>`).join("") || '<p class="muted">No API keys yet.</p>'}</div>`,
+    `<header class="top"><div><h1>API keys</h1><span class="muted">Automate collections, folders, and uploads.</span></div><button class="primary" id="new-key">Create key</button></header><div class="panel"><p>Use <code>Authorization: Bearer fv_…</code> with <code>/api/collections</code>. New keys only reach <strong>${escape(name)}</strong>. Older keys that were created before workspaces existed can still reach every workspace. Keep keys on your server.</p>${list.map((k) => `<div class="row"><div class="grow"><strong>${escape(k.name)}</strong><small class="scope">${k.workspace ? "This workspace only" : "All workspaces (older key)"}</small></div><button class="danger" data-revoke="${k.id}">Revoke</button></div>`).join("") || '<p class="muted">No API keys yet.</p>'}</div>`,
     "api",
   );
   bind("new-key", "click", () =>
     modal(
       "Create API key",
-      '<label>Name<input name="name" required></label>',
+      `<label>Name<input name="name" required></label><p class="muted">This key will only reach ${escape(name)}.</p>`,
       async (data) => {
-        const key = await api("keys", "POST", { name: data.get("name") });
+        const key = await api("keys", "POST", {
+          name: data.get("name"),
+          workspace,
+        });
         await keys();
-        setTimeout(() => {
-          modal(
-            "Save your API key",
-            `<p>This key is shown only once.</p><div class="linkbox">${escape(key.key)}</div>`,
-            async () => {},
-          );
-        }, 0);
+        setTimeout(
+          () =>
+            secretModal(
+              "Save your API key",
+              "This key is shown only once.",
+              key.key,
+            ),
+          0,
+        );
       },
     ),
   );
@@ -617,6 +760,8 @@ async function keys() {
             await api("keys/" + el.dataset.revoke, "DELETE");
             await keys();
           },
+          "Revoke",
+          { danger: true },
         )),
   );
 }

@@ -11,7 +11,11 @@ import {
   name,
   integer,
   permissions,
+  emailList,
 } from "./security.js";
+import { publish, eventId } from "./events.js";
+import { workspaces } from "./workspaces.js";
+import { dispatch, schedule, purge } from "./dispatch.js";
 const PART = 16 * 1024 * 1024;
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -63,24 +67,53 @@ async function body(r) {
     fail(400, "Invalid JSON.");
   }
 }
+// Returns null, or {actor, workspace}. workspace null means access to every workspace.
 async function admin(r, e) {
   const bearer = r.headers.get("authorization");
-  if (bearer?.startsWith("Bearer "))
-    return !!(await one(
+  if (bearer?.startsWith("Bearer ")) {
+    const key = await one(
       e,
-      "SELECT id FROM api_keys WHERE hash=?",
+      "SELECT workspace FROM api_keys WHERE hash=?",
       await hash(bearer.slice(7)),
-    ));
+    );
+    return key ? { actor: "api", workspace: key.workspace } : null;
+  }
   const token = cookieValue(r, "fv_session");
-  if (!token || !e.ADMIN_PASSWORD || !e.ADMIN_USERNAME) return false;
+  if (!token || !e.ADMIN_PASSWORD || !e.ADMIN_USERNAME) return null;
   const s = await one(
     e,
     "SELECT cred FROM sessions WHERE id=? AND expires>?",
     await hash(token),
     Date.now(),
   );
-  return !!s && equal(s.cred, await fingerprint(e));
+  return s && equal(s.cred, await fingerprint(e))
+    ? { actor: "admin", workspace: null }
+    : null;
 }
+async function workspaceFor(e, access, requested) {
+  if (requested !== undefined && requested !== null && typeof requested !== "string")
+    fail(400, "Workspace must be an ID.");
+  const id = requested || access.workspace || "default";
+  if (
+    (access.workspace && id !== access.workspace) ||
+    !(await one(e, "SELECT id FROM workspaces WHERE id=?", id))
+  )
+    fail(404, "Workspace not found.");
+  return id;
+}
+const eventFor = (e, type, c, actor, data, guard, args, dedupe) =>
+  publish(
+    e,
+    {
+      type,
+      collection: { id: c.id, name: c.name, workspace: c.workspace },
+      actor,
+      data,
+      dedupe,
+    },
+    guard,
+    args,
+  );
 async function throttle(r, e, scope) {
   const id = await hash(
     `${scope}:${r.headers.get("cf-connecting-ip") || "local"}`,
@@ -131,11 +164,13 @@ function within(ctx, folder) {
   }
   return false;
 }
-async function collectionContext(r, e, id, isAdmin) {
+async function collectionContext(r, e, id, access) {
+  const isAdmin = !!access;
   const c = isAdmin
     ? await one(e, "SELECT * FROM collections WHERE id=?", id)
     : await publicCollection(e, id);
-  if (!c) fail(404, "Collection not found.");
+  if (!c || (access?.workspace && c.workspace !== access.workspace))
+    fail(404, "Collection not found.");
   let owner = "admin";
   if (!isAdmin) {
     if (c.expires && c.expires < Date.now())
@@ -158,6 +193,8 @@ function authorize(ctx, folder, action, isAdmin) {
     fail(403, "You do not have permission for this folder.");
   return p;
 }
+const LINK_GUARD =
+  "EXISTS(SELECT 1 FROM folders WHERE id=? AND collection=?)";
 function settings(b, c = {}) {
   const out = { ...c };
   for (const k of ["create_folder", "rename_own", "upload"])
@@ -172,6 +209,7 @@ function settings(b, c = {}) {
       fail(400, "Description is too long.");
     out.description = b.description;
   }
+  if ("clients" in b) out.clients = JSON.stringify(emailList(b.clients, 20));
   if ("quota" in b) out.quota = integer(b.quota, 1, 8000000000);
   if ("max_file" in b) out.max_file = integer(b.max_file, 1, 2000000000);
   if ("expires" in b)
@@ -238,45 +276,64 @@ async function api(r, e) {
       });
     }
   }
-  const isAdmin = await admin(r, e);
+  const access = await admin(r, e);
   if (p[1] === "keys") {
-    if (!isAdmin) fail(401, "Sign in required.");
-    if (method === "GET")
+    if (!access) fail(401, "Sign in required.");
+    if (access.workspace) fail(403, "This key cannot manage API keys.");
+    if (method === "GET") {
+      const wanted = u.searchParams.get("workspace");
+      if (wanted && !(await one(e, "SELECT id FROM workspaces WHERE id=?", wanted)))
+        fail(404, "Workspace not found.");
       return json(
         await rows(
           e,
-          "SELECT id,name,created FROM api_keys ORDER BY created DESC LIMIT 100",
+          `SELECT id,name,created,workspace FROM api_keys ${wanted ? "WHERE workspace=? OR workspace IS NULL" : ""} ORDER BY created DESC LIMIT 100`,
+          ...(wanted ? [wanted] : []),
         ),
       );
+    }
     if (method === "POST") {
       const b = await body(r),
         key = "fv_" + random(),
-        id = random().slice(0, 24);
+        id = random().slice(0, 24),
+        workspace = await workspaceFor(e, access, b.workspace);
       await run(
         e,
-        "INSERT INTO api_keys VALUES (?,?,?,?)",
+        "INSERT INTO api_keys(id,name,hash,created,workspace) VALUES (?,?,?,?,?)",
         id,
         name(b.name),
         await hash(key),
         Date.now(),
+        workspace,
       );
-      return json({ id, key }, 201);
+      return json({ id, key, workspace }, 201);
     }
     if (method === "DELETE") {
       await run(e, "DELETE FROM api_keys WHERE id=?", p[2] || "");
       return json({ ok: true });
     }
   }
+  if (p[1] === "workspaces") {
+    if (!access) fail(401, "Sign in required.");
+    return workspaces(r, e, { u, p, method, access, json, body });
+  }
   if (p[1] === "collections") {
-    if (!isAdmin) fail(401, "Sign in required.");
-    if (p.length === 2 && method === "GET")
+    if (!access) fail(401, "Sign in required.");
+    if (p.length === 2 && method === "GET") {
+      const workspace = await workspaceFor(
+        e,
+        access,
+        u.searchParams.get("workspace"),
+      );
       return json(
         await rows(
           e,
-          "SELECT id,name,description,created,token FROM collections WHERE id>? ORDER BY id LIMIT 51",
+          "SELECT id,name,description,created,token FROM collections WHERE workspace=? AND id>? ORDER BY id LIMIT 51",
+          workspace,
           u.searchParams.get("after") || "",
         ),
       );
+    }
     if (p.length === 2 && method === "POST") {
       const b = await body(r),
         s = settings(b, {
@@ -287,36 +344,56 @@ async function api(r, e) {
           create_folder: 0,
           rename_own: 0,
           upload: 1,
+          clients: "[]",
         });
       if (!s.name) fail(400, "Collection name required.");
+      const workspace = await workspaceFor(e, access, b.workspace);
       const id = random().slice(0, 24),
         token = random();
       const password = b.password
         ? await hmac(e.SESSION_SECRET || e.ADMIN_PASSWORD, String(b.password))
         : null;
-      await run(
-        e,
-        "INSERT INTO collections(id,token,name,description,password,expires,quota,max_file,create_folder,rename_own,upload,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        id,
-        token,
-        s.name,
-        s.description,
-        password,
-        s.expires,
-        s.quota,
-        s.max_file,
-        s.create_folder,
-        s.rename_own,
-        s.upload,
-        Date.now(),
-      );
+      const guard = "EXISTS(SELECT 1 FROM workspaces WHERE id=?)";
+      const [, inserted] = await e.DB.batch([
+        eventFor(
+          e,
+          "collection.created",
+          { id, name: s.name, workspace },
+          access.actor,
+          {},
+          guard,
+          [workspace],
+        ),
+        e.DB.prepare(
+          `INSERT INTO collections(id,token,name,description,password,expires,quota,max_file,create_folder,rename_own,upload,clients,workspace,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${guard}`,
+        ).bind(
+          id,
+          token,
+          s.name,
+          s.description,
+          password,
+          s.expires,
+          s.quota,
+          s.max_file,
+          s.create_folder,
+          s.rename_own,
+          s.upload,
+          s.clients,
+          workspace,
+          Date.now(),
+          workspace,
+        ),
+      ]);
+      if (!inserted.meta.changes) fail(404, "Workspace not found.");
       return json({ id, token }, 201);
     }
   }
   const publicRoute = p[1] === "share";
   if (!publicRoute && p[1] !== "collections") fail(404, "Endpoint not found.");
-  if (!publicRoute && !isAdmin) fail(401, "Sign in required.");
-  const adminMode = !publicRoute && isAdmin,
+  if (!publicRoute && !access) fail(401, "Sign in required.");
+  const acc = publicRoute ? null : access,
+    adminMode = !!acc,
+    actor = acc ? acc.actor : "recipient",
     id = p[2];
   if (!id) fail(404, "Collection not found.");
   if (publicRoute && p[3] === "open" && method === "POST") {
@@ -337,7 +414,18 @@ async function api(r, e) {
       )
     )
       fail(401, "Collection password required or incorrect.");
-    const owner = (await recipient(r, e, c)) || random();
+    const known = await recipient(r, e, c);
+    const owner = known || random();
+    if (!known)
+      await eventFor(
+        e,
+        "link.opened",
+        c,
+        "recipient",
+        { folder: c.folder_root || null },
+        "1=1",
+        [],
+      ).run();
     const sig = await hmac(
       e.SESSION_SECRET || e.ADMIN_PASSWORD,
       `${c.id}:${c.password || ""}:${owner}`,
@@ -346,7 +434,9 @@ async function api(r, e) {
       "Set-Cookie": cookie(r, "fv_" + c.id, owner + "." + sig),
     });
   }
-  const ctx = await collectionContext(r, e, id, adminMode),
+  if (p[3] === "requests" && !adminMode)
+    fail(403, "Administrator access required.");
+  const ctx = await collectionContext(r, e, id, acc),
     { c, folders, owner } = ctx;
   if (p.length === 3) {
     if (method === "GET") {
@@ -362,9 +452,12 @@ async function api(r, e) {
           own: f.creator === owner,
           creator: undefined,
         }));
-      const { password, ...safe } = c;
+      const { password, clients, workspace, ...safe } = c;
       return json({
         ...safe,
+        ...(adminMode
+          ? { clients: JSON.parse(clients || "[]"), workspace }
+          : {}),
         token: adminMode ? c.token : id,
         password_set: !!password,
         folders: visible,
@@ -379,25 +472,138 @@ async function api(r, e) {
         password = b.password
           ? await hmac(e.SESSION_SECRET || e.ADMIN_PASSWORD, String(b.password))
           : null;
-      const updated = await run(
-        e,
-        "UPDATE collections SET name=?,description=?,password=?,expires=?,quota=?,max_file=?,create_folder=?,rename_own=?,upload=? WHERE id=? AND revision=?",
-        s.name,
-        s.description,
-        password,
-        s.expires,
-        s.quota,
-        s.max_file,
-        s.create_folder,
-        s.rename_own,
-        s.upload,
-        c.id,
-        c.revision,
-      );
+      let workspace = c.workspace;
+      if ("workspace" in b) {
+        if (acc.workspace) fail(403, "This key cannot move collections.");
+        workspace = await workspaceFor(e, acc, b.workspace);
+      }
+      const changed = [
+        "name",
+        "description",
+        "expires",
+        "quota",
+        "max_file",
+        "create_folder",
+        "rename_own",
+        "upload",
+        "clients",
+      ].filter((k) => s[k] !== c[k]);
+      if (password !== c.password) changed.push("password");
+      if (workspace !== c.workspace) changed.push("workspace");
+      const guard = "(SELECT revision FROM collections WHERE id=?)=?";
+      const [, updated] = await e.DB.batch([
+        changed.length
+          ? eventFor(e, "collection.updated", c, actor, { changed }, guard, [
+              c.id,
+              c.revision,
+            ])
+          : e.DB.prepare("SELECT 1"),
+        e.DB.prepare(
+          "UPDATE collections SET name=?,description=?,password=?,expires=?,quota=?,max_file=?,create_folder=?,rename_own=?,upload=?,clients=?,workspace=? WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM workspaces WHERE id=?)",
+        ).bind(
+          s.name,
+          s.description,
+          password,
+          s.expires,
+          s.quota,
+          s.max_file,
+          s.create_folder,
+          s.rename_own,
+          s.upload,
+          s.clients,
+          workspace,
+          c.id,
+          c.revision,
+          workspace,
+        ),
+      ]);
       if (!updated.meta.changes)
         fail(409, "Collection changed. Refresh and try again.");
       return json({ ok: true });
     }
+  }
+  if (p[3] === "requests" && p.length === 4 && method === "POST") {
+    const b = await body(r);
+    if (c.expires && c.expires < Date.now())
+      fail(409, "This collection has expired. Extend it before requesting files.");
+    const to =
+      b.to === undefined ? JSON.parse(c.clients || "[]") : emailList(b.to, 20);
+    if (!to.length)
+      fail(400, "Add at least one client email address first.");
+    if (to.length > 20) fail(400, "Send to at most 20 addresses.");
+    if (
+      b.message !== undefined &&
+      b.message !== null &&
+      (typeof b.message !== "string" || b.message.length > 2000)
+    )
+      fail(400, "The message must be text of at most 2000 characters.");
+    const folder = b.folder || null;
+    const permitted = permissions(c, folders, folder);
+    if (permitted.hidden || !permitted.upload)
+      fail(400, "Uploads are not allowed in that folder.");
+    const workspace = await one(
+      e,
+      "SELECT w.origin, (SELECT 1 FROM smtp WHERE workspace=w.id) AS smtp FROM workspaces w WHERE w.id=?",
+      c.workspace,
+    );
+    if (!workspace?.smtp)
+      fail(409, "Set up outgoing email in the workspace settings first.");
+    const statements = [];
+    let token = c.token;
+    if (folder) {
+      const link = await one(
+        e,
+        "SELECT token FROM folder_links WHERE collection=? AND folder=? ORDER BY created DESC, rowid DESC LIMIT 1",
+        c.id,
+        folder,
+      );
+      token = link?.token;
+      if (!token) {
+        token = random();
+        statements.push(
+          eventFor(e, "link.created", c, actor, { folder }, LINK_GUARD, [
+            folder,
+            c.id,
+          ]),
+          e.DB.prepare(
+            `INSERT INTO folder_links(token,collection,folder,created) SELECT ?,?,?,? WHERE ${LINK_GUARD}`,
+          ).bind(token, c.id, folder, Date.now(), folder, c.id),
+        );
+      }
+    }
+    const link = `${workspace.origin || u.origin}/s/${token}`;
+    const event = eventId();
+    statements.push(
+      publish(
+        e,
+        {
+          id: event,
+          type: "file.requested",
+          collection: { id: c.id, name: c.name, workspace: c.workspace },
+          actor,
+          data: { folder, recipients: to.length },
+        },
+        "1=1",
+      ),
+      e.DB.prepare(
+        "INSERT INTO deliveries(id,workspace,event,type,collection,kind,audience,target,payload,count,state,attempts,due,created) SELECT 'dlv_'||lower(hex(randomblob(12))),?,?,'file.requested',?,'email','request',value,?,1,'pending',0,?,? FROM json_each(?) WHERE EXISTS(SELECT 1 FROM events WHERE id=?)",
+      ).bind(
+        c.workspace,
+        event,
+        c.id,
+        JSON.stringify({
+          link,
+          folder: folder ? folders.find((x) => x.id === folder).name : null,
+          message: b.message || "",
+        }),
+        Date.now(),
+        Date.now(),
+        JSON.stringify(to),
+        event,
+      ),
+    );
+    await e.DB.batch(statements);
+    return json({ queued: to.length }, 201);
   }
   if (p[3] === "links") {
     if (!adminMode) fail(403, "Administrator access required.");
@@ -406,14 +612,17 @@ async function api(r, e) {
       if (!b.folder) fail(400, "Choose a folder.");
       permissions(c, folders, b.folder);
       const token = random();
-      await run(
-        e,
-        "INSERT INTO folder_links VALUES (?,?,?,?)",
-        token,
-        c.id,
-        b.folder,
-        Date.now(),
-      );
+      const [, made] = await e.DB.batch([
+        eventFor(e, "link.created", c, actor, { folder: b.folder }, LINK_GUARD, [
+          b.folder,
+          c.id,
+        ]),
+        e.DB.prepare(
+          `INSERT INTO folder_links(token,collection,folder,created) SELECT ?,?,?,? WHERE ${LINK_GUARD}`,
+        ).bind(token, c.id, b.folder, Date.now(), b.folder, c.id),
+      ]);
+      if (!made.meta.changes)
+        fail(409, "Folder changed. Refresh and try again.");
       return json({ token, folder: b.folder }, 201);
     }
     if (method === "GET")
@@ -425,12 +634,27 @@ async function api(r, e) {
         ),
       );
     if (method === "DELETE" && p[4]) {
-      await run(
+      const link = await one(
         e,
-        "DELETE FROM folder_links WHERE token=? AND collection=?",
+        "SELECT folder FROM folder_links WHERE token=? AND collection=?",
         p[4],
         c.id,
       );
+      if (link)
+        await e.DB.batch([
+          eventFor(
+            e,
+            "link.revoked",
+            c,
+            actor,
+            { folder: link.folder },
+            "EXISTS(SELECT 1 FROM folder_links WHERE token=? AND collection=?)",
+            [p[4], c.id],
+          ),
+          e.DB.prepare(
+            "DELETE FROM folder_links WHERE token=? AND collection=?",
+          ).bind(p[4], c.id),
+        ]);
       return json({ ok: true });
     }
   }
@@ -446,18 +670,24 @@ async function api(r, e) {
       for (let f = parent; f; f = folders.find((x) => x.id === f)?.parent)
         if (++depth >= 19) fail(400, "Maximum folder depth reached.");
       const fid = random().slice(0, 24);
-      const inserted = await run(
-        e,
-        "INSERT INTO folders(id,collection,parent,name,creator) SELECT ?,?,?,?,? WHERE (SELECT revision FROM collections WHERE id=?)=? AND (SELECT count(*) FROM folders WHERE collection=?)<200",
-        fid,
-        c.id,
-        parent,
-        name(b.name),
-        owner,
-        c.id,
-        c.revision,
-        c.id,
-      );
+      const folderName = name(b.name);
+      const guard =
+        "(SELECT revision FROM collections WHERE id=?)=? AND (SELECT count(*) FROM folders WHERE collection=?)<200";
+      const args = [c.id, c.revision, c.id];
+      const [, inserted] = await e.DB.batch([
+        eventFor(
+          e,
+          "folder.created",
+          c,
+          actor,
+          { folder: { id: fid, name: folderName, parent } },
+          guard,
+          args,
+        ),
+        e.DB.prepare(
+          `INSERT INTO folders(id,collection,parent,name,creator) SELECT ?,?,?,?,? WHERE ${guard}`,
+        ).bind(fid, c.id, parent, folderName, owner, ...args),
+      ]);
       if (!inserted.meta.changes)
         fail(409, "Collection changed. Refresh and try again.");
       return json({ id: fid }, 201);
@@ -496,19 +726,40 @@ async function api(r, e) {
         }
       if (changes.hidden === null) changes.hidden = 0;
       // Serialize competing moves and permission edits with an optimistic snapshot check.
-      const result = await run(
-        e,
-        "UPDATE folders SET parent=?,name=?,upload=?,create_folder=?,rename_own=?,hidden=? WHERE id=? AND (SELECT revision FROM collections WHERE id=?)=?",
-        changes.parent,
-        changes.name,
-        changes.upload,
-        changes.create_folder,
-        changes.rename_own,
-        changes.hidden,
-        f.id,
-        c.id,
-        c.revision,
+      const differs = ["parent", "name", "upload", "create_folder", "rename_own", "hidden"].some(
+        (k) => (changes[k] ?? null) !== (f[k] ?? null),
       );
+      const guard =
+        "EXISTS(SELECT 1 FROM folders WHERE id=?) AND (SELECT revision FROM collections WHERE id=?)=?";
+      const [, result] = await e.DB.batch([
+        differs
+          ? eventFor(
+              e,
+              "folder.updated",
+              c,
+              actor,
+              {
+                folder: { id: f.id, name: changes.name, parent: changes.parent },
+                previous: { name: f.name, parent: f.parent },
+              },
+              guard,
+              [f.id, c.id, c.revision],
+            )
+          : e.DB.prepare("SELECT 1"),
+        e.DB.prepare(
+          "UPDATE folders SET parent=?,name=?,upload=?,create_folder=?,rename_own=?,hidden=? WHERE id=? AND (SELECT revision FROM collections WHERE id=?)=?",
+        ).bind(
+          changes.parent,
+          changes.name,
+          changes.upload,
+          changes.create_folder,
+          changes.rename_own,
+          changes.hidden,
+          f.id,
+          c.id,
+          c.revision,
+        ),
+      ]);
       if (!result.meta.changes)
         fail(409, "Folders changed. Refresh and try again.");
       return json({ ok: true });
@@ -520,7 +771,23 @@ async function api(r, e) {
         (await one(e, "SELECT id FROM uploads WHERE folder=? LIMIT 1", f.id))
       )
         fail(409, "Move or delete the contents first.");
-      await run(e, "DELETE FROM folders WHERE id=?", f.id);
+      const empty =
+        "EXISTS(SELECT 1 FROM folders WHERE id=?) AND NOT EXISTS(SELECT 1 FROM folders WHERE parent=?) AND NOT EXISTS(SELECT 1 FROM uploads WHERE folder=?)";
+      const [, deleted] = await e.DB.batch([
+        eventFor(
+          e,
+          "folder.deleted",
+          c,
+          actor,
+          { folder: { id: f.id, name: f.name } },
+          empty,
+          [f.id, f.id, f.id],
+        ),
+        e.DB.prepare(
+          `DELETE FROM folders WHERE id=? AND ${empty}`,
+        ).bind(f.id, f.id, f.id, f.id),
+      ]);
+      if (!deleted.meta.changes) fail(409, "Move or delete the contents first.");
       return json({ ok: true });
     }
   }
@@ -553,20 +820,58 @@ async function api(r, e) {
     if (!file) fail(404, "File not found.");
     if (method === "DELETE") {
       await e.FILES.delete(file.object_key);
-      await run(e, "DELETE FROM uploads WHERE id=?", file.id);
+      const guard =
+        "EXISTS(SELECT 1 FROM uploads WHERE id=? AND state='complete')";
+      await e.DB.batch([
+        eventFor(
+          e,
+          "file.deleted",
+          c,
+          actor,
+          {
+            file: {
+              id: file.id,
+              name: file.name,
+              size: file.size,
+              folder: file.folder,
+            },
+          },
+          guard,
+          [file.id],
+        ),
+        e.DB.prepare("DELETE FROM uploads WHERE id=?").bind(file.id),
+      ]);
       return json({ ok: true });
     }
     if (method === "PATCH") {
       const b = await body(r);
       const destination = "folder" in b ? b.folder || null : file.folder;
       permissions(c, folders, destination);
-      await run(
-        e,
-        "UPDATE uploads SET name=?,folder=? WHERE id=?",
-        "name" in b ? name(b.name) : file.name,
-        destination,
-        file.id,
-      );
+      const newName = "name" in b ? name(b.name) : file.name;
+      if (newName === file.name && destination === file.folder)
+        return json({ ok: true });
+      const guard =
+        "EXISTS(SELECT 1 FROM uploads WHERE id=? AND state='complete' AND name=? AND folder IS ?)";
+      const args = [file.id, file.name, file.folder];
+      const [, moved] = await e.DB.batch([
+        eventFor(
+          e,
+          "file.updated",
+          c,
+          actor,
+          {
+            file: { id: file.id, name: newName, folder: destination },
+            previous: { name: file.name, folder: file.folder },
+          },
+          guard,
+          args,
+        ),
+        e.DB.prepare(
+          "UPDATE uploads SET name=?,folder=? WHERE id=? AND state='complete' AND name=? AND folder IS ?",
+        ).bind(newName, destination, ...args),
+      ]);
+      if (!moved.meta.changes)
+        fail(409, "File changed. Refresh and try again.");
       return json({ ok: true });
     }
     if (method === "GET") {
@@ -627,8 +932,19 @@ async function api(r, e) {
         size,
         Number(e.STORAGE_LIMIT_BYTES || 8000000000),
       );
-      if (!inserted.meta.changes)
+      if (!inserted.meta.changes) {
+        await eventFor(
+          e,
+          "quota.reached",
+          c,
+          actor,
+          { requested: size },
+          "1=1",
+          [],
+          `quota:${c.id}:${new Date().toISOString().slice(0, 10)}`,
+        ).run();
         fail(409, "Storage quota reached, including reserved uploads.");
+      }
       try {
         const mp = await e.FILES.createMultipartUpload(key);
         await run(
@@ -723,7 +1039,24 @@ async function api(r, e) {
         await run(e, "DELETE FROM uploads WHERE id=?", up.id);
         fail(400, "Uploaded size does not match reserved size.");
       }
-      await run(e, "UPDATE uploads SET state='complete' WHERE id=?", up.id);
+      const guard =
+        "EXISTS(SELECT 1 FROM uploads WHERE id=? AND state='completing')";
+      await e.DB.batch([
+        eventFor(
+          e,
+          "file.uploaded",
+          c,
+          actor,
+          {
+            file: { id: up.id, name: up.name, size: up.size, folder: up.folder },
+          },
+          guard,
+          [up.id],
+        ),
+        e.DB.prepare(
+          "UPDATE uploads SET state='complete' WHERE id=? AND state='completing'",
+        ).bind(up.id),
+      ]);
       return json({ ok: true });
     }
     if (method === "DELETE") {
@@ -777,12 +1110,47 @@ export async function cleanup(e) {
     ).bind(Date.now()),
   ]);
 }
-export default {
-  async fetch(r, e) {
+// Only successful changes that may have published an event trigger a quick delivery attempt.
+function mayDispatch(r, p) {
+  if (["GET", "HEAD"].includes(r.method) || p[1] === "session") return false;
+  if (p[5] === "part" || (p[3] === "uploads" && r.method === "POST" && !p[4]))
+    return false;
+  return !(p[1] === "workspaces" && p[3] === "smtp" && p[4] === "test");
+}
+async function tick(event, e) {
+  const minute = new Date(event?.scheduledTime ?? Date.now()).getUTCMinutes();
+  const step = async (fn) => {
     try {
-      const response = new URL(r.url).pathname.startsWith("/api/")
+      await fn();
+    } catch (error) {
+      console.error("scheduled step failed:", error?.message);
+    }
+  };
+  await step(() => ensureMigrated(e.DB));
+  if (minute === 0) {
+    await step(() => cleanup(e));
+    await step(() => purge(e));
+    await step(() => schedule(e));
+    await step(() => dispatch(e, { limit: 5 }));
+  } else {
+    if (minute % 10 === 0) await step(() => schedule(e));
+    await step(() => dispatch(e, { limit: 15 }));
+  }
+}
+export default {
+  async fetch(r, e, ctx) {
+    try {
+      const path = new URL(r.url).pathname;
+      const response = path.startsWith("/api/")
         ? await api(r, e)
         : await e.ASSETS.fetch(r);
+      if (
+        ctx?.waitUntil &&
+        path.startsWith("/api/") &&
+        response.status < 400 &&
+        mayDispatch(r, path.split("/").filter(Boolean))
+      )
+        ctx.waitUntil(dispatch(e, { limit: 3 }).catch(() => {}));
       const result = new Response(response.body, response);
       result.headers.set("X-Content-Type-Options", "nosniff");
       result.headers.set("Referrer-Policy", "no-referrer");
@@ -792,19 +1160,23 @@ export default {
       );
       return result;
     } catch (error) {
+      const text = String(error);
+      const folderConflict = /UNIQUE[^\n]*(folder_names|folders)/i.test(text);
       return json(
         {
           error: error.status
             ? error.message
-            : String(error).includes("UNIQUE")
+            : folderConflict
               ? "A folder with that name already exists."
-              : "Request failed. Please retry.",
+              : text.includes("UNIQUE")
+                ? "That conflicts with something that already exists. Refresh and try again."
+                : "Request failed. Please retry.",
         },
-        error.status || (String(error).includes("UNIQUE") ? 409 : 500),
+        error.status || (text.includes("UNIQUE") ? 409 : 500),
       );
     }
   },
   scheduled(event, e, ctx) {
-    ctx.waitUntil(cleanup(e));
+    ctx.waitUntil(tick(event, e));
   },
 };
