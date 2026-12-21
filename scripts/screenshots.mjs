@@ -4,6 +4,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import puppeteer from "puppeteer-core";
 import { renderRequest } from "../src/email.js";
+import { LOGO_CID, LOGO_PNG } from "../src/logo.js";
 
 const out = "assets/screenshots/";
 const password = crypto.randomUUID();
@@ -237,7 +238,7 @@ try {
       ["file.uploaded", 1, 1],
       ["collection.expiring", 1, 1],
       ["quota.reached", 1, 0],
-      ["collection.created", 1, 0],
+      ["collection.created", 1, 1],
       ["folder.created", 0, 0],
     ].map(([event, t, c]) => ({ event, team: !!t, client: !!c })),
   });
@@ -401,7 +402,7 @@ try {
   });
   const sheet = await browser.newPage();
   await sheet.setViewport({ width: 640, height: 700, deviceScaleFactor: 2 });
-  await sheet.setContent(mail.html);
+  await sheet.setContent(mail.html.replace("cid:" + LOGO_CID, "data:image/png;base64," + LOGO_PNG));
   const card = await (await sheet.$("table table")).boundingBox();
   await sheet.screenshot({
     path: out + "email.png",

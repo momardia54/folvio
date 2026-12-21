@@ -419,7 +419,12 @@ test("workspaces, notifications, webhooks, requests and activity", async () => {
     await page.click("#nav-notifications");
     await page.waitForSelector("#rules-form");
     assert.equal(await page.$(".banner"), null);
-    assert.equal(await page.$$eval("[data-client]", (e) => e.length), 2);
+    assert.equal(await page.$$eval("[data-client]", (e) => e.length), 5);
+    assert.deepEqual(
+      await page.$$eval("#rules-form td .fixed", (e) => [...new Set(e.map((x) => x.textContent))].sort()),
+      ["Always sent", "Team only"],
+    );
+    assert.equal(await page.$eval('[data-client="collection.created"]', (e) => e.checked), true);
     assert.match(await text(), /2 to 4 minutes/);
     await page.click('[data-team="folder.created"]');
     await page.click('[data-team="file.uploaded"]');

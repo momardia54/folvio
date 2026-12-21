@@ -1,4 +1,5 @@
 import { EVENTS } from "./events.js";
+import { LOGO_CID } from "./logo.js";
 
 const INK = "#202024";
 const MUTED = "#71717a";
@@ -53,9 +54,13 @@ function layout({
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head><body style="margin:0;padding:0;background:${SOFT};">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${SOFT};"><tr><td align="center" style="padding:32px 12px;">
 <table role="presentation" width="560" cellpadding="0" cellspacing="0" style="width:100%;max-width:560px;font-family:${FONT};">
-<tr><td style="padding:0 4px 16px;font-size:15px;font-weight:600;color:${INK};">${esc(ws)}</td></tr>
-<tr><td style="background:#ffffff;border:1px solid ${BORDER};border-radius:10px;padding:28px;">
-<h1 style="margin:0 0 14px;font-size:20px;line-height:1.3;font-weight:600;color:${INK};">${esc(title)}</h1>
+<tr><td style="padding:0 4px 18px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+<td width="46" style="width:46px;"><img src="cid:${LOGO_CID}" width="36" height="36" alt="Folvio" style="display:block;width:36px;height:36px;border:0;"></td>
+<td style="font-size:19px;font-weight:700;letter-spacing:-0.4px;color:${INK};">Folvio</td>
+<td align="right" style="font-size:14px;color:${MUTED};">${esc(ws)}</td>
+</tr></table></td></tr>
+<tr><td style="background:#ffffff;border:1px solid ${BORDER};border-radius:12px;padding:32px;">
+<h1 style="margin:0 0 14px;font-size:23px;line-height:1.3;font-weight:700;letter-spacing:-0.4px;color:${INK};">${esc(title)}</h1>
 ${paragraphs.map((p) => `<p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:${INK};">${p.html ?? esc(p)}</p>`).join("\n")}
 ${details.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;background:${SOFT};border:1px solid ${BORDER};border-radius:7px;"><tr><td style="padding:12px 14px;font-size:14px;line-height:1.5;color:${INK};">${details.map((d) => esc(d)).join("<br>")}</td></tr></table>` : ""}
 ${
@@ -237,29 +242,56 @@ export function renderEvent({
   if (!EVENTS[type]) throw Error("Unknown event type: " + type);
   const ws = line(workspace) || "Folvio";
   if (audience === "client") {
-    if (type !== "file.uploaded" && type !== "collection.expiring")
-      throw Error("Clients cannot be emailed about " + type);
     const c = quoted(collection);
     const n = Math.max(Number(count) || 1, 1);
-    const body =
-      type === "file.uploaded"
-        ? {
-            subject: `We received your ${n === 1 ? "file" : "files"}`,
-            title: "Thank you, we got your files",
-            paragraphs: [
-              `We received ${plural(n, "file", "files")} in ${c}.`,
-              "There is nothing else you need to do.",
-            ],
-            button: "Open the upload page",
-          }
-        : {
-            subject: `${line(collection)} closes soon`,
-            title: "This upload page closes soon",
-            paragraphs: [
-              `The upload page ${c} closes within the next 24 hours. If you still need to send something, please do it before then.`,
-            ],
-            button: "Upload files",
-          };
+    const password =
+      "If a password is needed to open the page, the sender will give it to you separately.";
+    // Never include file or folder names: clients of one collection cannot see each other's files.
+    const body = {
+      "collection.created": {
+        subject: `${ws} shared an upload page with you: ${line(collection)}`,
+        title: "Your upload page is ready",
+        paragraphs: [
+          `${ws} created ${c} for you. Use it to send your files securely, straight from your browser. You do not need an account.`,
+        ],
+        button: "Open upload page",
+        note: password,
+      },
+      "file.uploaded": {
+        subject: `We received your ${n === 1 ? "file" : "files"}`,
+        title: `Thank you, we got your ${n === 1 ? "file" : "files"}`,
+        paragraphs: [
+          `We received ${plural(n, "file", "files")} in ${c}.`,
+          "There is nothing else you need to do.",
+        ],
+        button: "Open upload page",
+      },
+      "collection.expiring": {
+        subject: `${line(collection)} closes soon`,
+        title: "This upload page closes soon",
+        paragraphs: [
+          `The upload page ${c} closes within the next 24 hours. If you still need to send something, please do it before then.`,
+        ],
+        button: "Upload files",
+      },
+      "collection.expired": {
+        subject: `${line(collection)} is now closed`,
+        title: "This upload page is closed",
+        paragraphs: [
+          `The upload page ${c} has closed and its link no longer works. If you still need to send something, please contact ${ws}.`,
+        ],
+        link: null,
+      },
+      "quota.reached": {
+        subject: `Uploads are paused for ${line(collection)}`,
+        title: "Uploads are paused",
+        paragraphs: [
+          `${c} has run out of storage space, so a recent upload could not be accepted. Please contact ${ws} before sending more files.`,
+        ],
+        link: null,
+      },
+    }[type];
+    if (!body) throw Error("Clients cannot be emailed about " + type);
     const { html, text } = layout({ workspace: ws, link, ...body });
     return { subject: subjectLine(body.subject), text, html };
   }

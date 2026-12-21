@@ -22,6 +22,8 @@ export class Miniflare {
           names.push("0004_workspaces.sql");
         if (sql.includes("CREATE TABLE events"))
           names.push("0005_events.sql");
+        if (sql.includes("told when a collection is created"))
+          names.push("0006_client_notifications.sql");
         for (const name of names)
           database
             .prepare("INSERT OR IGNORE INTO d1_migrations(name) VALUES (?)")

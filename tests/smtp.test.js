@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sendMail, smtpPort, dotStuff } from "../src/smtp.js";
+import { sendMail, smtpPort, dotStuff, buildMime } from "../src/smtp.js";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -398,4 +398,22 @@ test("smtpPort", () => {
       (e) => e.status === 400,
     );
   assert.throws(() => smtpPort(25), /Cloudflare blocks/);
+});
+
+test("the logo is sent inside the message, only when the HTML uses it", () => {
+  const config = { from_email: "a@b.co", from_name: "A" };
+  const make = (html) =>
+    buildMime(config, { to: "x@y.co", subject: "s", text: "t", html }, 0);
+  assert.ok(!make("<p>x</p>").includes("image/png"));
+  const mime = make('<img src="cid:logo@folvio">');
+  const outer = mime.match(/multipart\/alternative; boundary="([^"]+)"/)[1];
+  const inner = mime.match(/multipart\/related;[^\r]*boundary="([^"]+)"/)[1];
+  const parts = mime.split(`--${inner}`);
+  assert.equal(parts.length, 4);
+  assert.match(parts[1], /Content-Type: text\/html/);
+  assert.match(parts[2], /Content-ID: <logo@folvio>/);
+  const png = Buffer.from(parts[2].split("\r\n\r\n")[1], "base64");
+  assert.equal(png.subarray(1, 4).toString(), "PNG");
+  assert.ok(parts[3].endsWith(`--${outer}--\r\n`));
+  assert.ok(mime.split("\r\n").every((l) => l.length <= 100));
 });

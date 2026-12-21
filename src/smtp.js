@@ -1,4 +1,5 @@
 import { fail } from "./security.js";
+import { LOGO_CID, LOGO_PNG } from "./logo.js";
 
 const encoder = new TextEncoder();
 const MAX_REPLY = 64 * 1024;
@@ -103,8 +104,15 @@ export function buildMime(config, message, now = Date.now()) {
       : "\r\n " + encodeWords(message.subject);
   const boundary = "=_fv_" + hexId(12);
   const date = new Date(now).toUTCString().replace("GMT", "+0000");
-  const part = (type, body) =>
-    `--${boundary}\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(b64(body))}`;
+  const part = (type, body, edge = boundary) =>
+    `--${edge}\r\nContent-Type: ${type}; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrap(b64(body))}`;
+  // Mail apps block SVG and remote images, so the logo travels with the message.
+  const related = "=_fr_" + hexId(12);
+  const html = message.html.includes("cid:" + LOGO_CID)
+    ? `--${boundary}\r\nContent-Type: multipart/related; type="text/html"; boundary="${related}"\r\n\r\n` +
+      part("text/html", message.html, related) +
+      `--${related}\r\nContent-Type: image/png; name="folvio.png"\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <${LOGO_CID}>\r\nContent-Disposition: inline; filename="folvio.png"\r\n\r\n${wrap(LOGO_PNG)}--${related}--\r\n`
+    : part("text/html", message.html);
   return (
     [
       `From: ${from}`,
@@ -121,7 +129,7 @@ export function buildMime(config, message, now = Date.now()) {
       .join("\r\n") +
     "\r\n\r\n" +
     part("text/plain", message.text) +
-    part("text/html", message.html) +
+    html +
     `--${boundary}--\r\n`
   );
 }

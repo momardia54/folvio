@@ -710,3 +710,7 @@ table.list.tight td {
   display: block;
   margin: -14px 0 20px;
 }
+.fixed {
+  font-size: 12px;
+  white-space: nowrap;
+}

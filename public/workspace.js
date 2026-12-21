@@ -111,10 +111,10 @@ ${missing ? `<div class="banner"><span>${!smtp ? "Outgoing email is not set up y
 <form class="panel narrow" id="rules-form"><div class="table-wrap"><table class="list tight"><thead><tr><th>Event</th><th class="center">Team</th><th class="center">Client</th></tr></thead><tbody>${rules
       .map(
         (r) =>
-          `<tr><td>${e(r.label)}</td><td class="center"><input type="checkbox" data-team="${e(r.event)}" aria-label="Notify team: ${e(r.label)}" ${r.team ? "checked" : ""}></td><td class="center">${r.client_allowed ? `<input type="checkbox" data-client="${e(r.event)}" aria-label="Notify client: ${e(r.label)}" ${r.client ? "checked" : ""}>` : '<span class="muted" aria-label="Not available">–</span>'}</td></tr>`,
+          `<tr><td>${e(r.label)}</td><td class="center"><input type="checkbox" data-team="${e(r.event)}" aria-label="Notify team: ${e(r.label)}" ${r.team ? "checked" : ""}></td><td class="center">${r.client_allowed ? `<input type="checkbox" data-client="${e(r.event)}" aria-label="Notify client: ${e(r.label)}" ${r.client ? "checked" : ""}>` : `<span class="muted fixed">${r.event === "file.requested" ? "Always sent" : "Team only"}</span>`}</td></tr>`,
       )
       .join("")}</tbody></table></div>
-<small>Several uploads are grouped into one email, sent about 2 to 4 minutes after the last file. Clients are told how many files arrived, never their names, and only for collections that have client emails.</small>
+<small>Several uploads are grouped into one email, sent about 2 to 4 minutes after the last file. Client emails go to the addresses saved on each collection. They never contain file names, because clients of the same collection cannot see each other’s files. “Team only” events are internal changes.</small>
 <div class="actions after"><button class="primary">Save</button></div></form>`,
     "notifications",
   );

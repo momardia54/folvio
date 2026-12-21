@@ -235,7 +235,7 @@ function wizard(next = 0) {
   const checked = (k) => (draft[k] ? "checked" : "");
   let content =
     step === 0
-      ? `<label>Collection name<input name="name" required value="${escape(draft.name)}" placeholder="Harbor Studio"></label><label>Description<textarea name="description">${escape(draft.description)}</textarea></label><label>Client emails (optional)<textarea name="clients" placeholder="one address per line">${escape(draft.clients)}</textarea><small>You can email these people an upload link later. Up to 20.</small></label>`
+      ? `<label>Collection name<input name="name" required value="${escape(draft.name)}" placeholder="Harbor Studio"></label><label>Description<textarea name="description">${escape(draft.description)}</textarea></label><label>Client emails (optional)<textarea name="clients" placeholder="one address per line">${escape(draft.clients)}</textarea><small>They are emailed the upload link when the collection is created, if outgoing email is set up. You can turn this off under Notifications. Up to 20.</small></label>`
       : step === 1
         ? `<label>Collection password (optional)<input name="password" type="password" value="${escape(draft.password)}" autocomplete="new-password"></label><label>Expires (optional)<input name="expiry" type="datetime-local" value="${escape(draft.expiry)}"></label><label>Storage limit (MB)<input name="quota_mb" type="number" min="1" max="8000" value="${draft.quota_mb || 1000}" required></label><label>Maximum file size (MB)<input name="file_mb" type="number" min="1" max="2000" value="${draft.file_mb || 100}" required></label>`
         : step === 2

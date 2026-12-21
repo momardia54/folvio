@@ -130,16 +130,16 @@ export async function workspaces(r, e, { u, p, method, access, json, body }) {
       const b = await body(r),
         label = name(b.name),
         wid = random().slice(0, 24);
-      const team = Object.entries(EVENTS)
-        .filter(([, x]) => x.team)
-        .map(([k]) => k);
+      const rules = Object.entries(EVENTS)
+        .filter(([, x]) => x.team || x.client === "on")
+        .map(([event, x]) => [event, x.team ? 1 : 0, x.client === "on" ? 1 : 0]);
       const [created] = await e.DB.batch([
         e.DB.prepare(
           `INSERT INTO workspaces(id,name,created) SELECT ?,?,? WHERE (SELECT count(*) FROM workspaces)<${MAX_WORKSPACES}`,
         ).bind(wid, label, Date.now()),
         e.DB.prepare(
-          "INSERT INTO notification_rules(workspace,event,team) SELECT ?,value,1 FROM json_each(?) WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=?)",
-        ).bind(wid, JSON.stringify(team), wid),
+          "INSERT INTO notification_rules(workspace,event,team,client) SELECT ?,json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?) WHERE EXISTS(SELECT 1 FROM workspaces WHERE id=?)",
+        ).bind(wid, JSON.stringify(rules), wid),
       ]);
       if (!created.meta.changes)
         fail(409, `You can have up to ${MAX_WORKSPACES} workspaces.`);

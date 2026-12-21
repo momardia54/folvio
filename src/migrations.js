@@ -65,5 +65,11 @@ export default [
       "CREATE INDEX deliveries_created ON deliveries(created);",
       "CREATE UNIQUE INDEX deliveries_group ON deliveries(group_key) WHERE group_key IS NOT NULL;"
     ]
+  },
+  {
+    "name": "0006_client_notifications.sql",
+    "statements": [
+      "INSERT INTO notification_rules(workspace,event,team,client) SELECT id,'collection.created',0,1 FROM workspaces WHERE true ON CONFLICT(workspace,event) DO UPDATE SET client=1;"
+    ]
   }
 ];

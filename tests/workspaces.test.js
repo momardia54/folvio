@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { setup, finish } from "./support.js";
 import { hash } from "../src/security.js";
 import { transport } from "../src/smtp.js";
+import { dispatch } from "../src/dispatch.js";
 const smtp = {
   host: "smtp.example.com", port: 587, username: "mailer", password: "hunter2",
   from_name: "Folvio", from_email: "no-reply@example.com",
@@ -139,7 +140,10 @@ test("workspaces: create, cap, edit, delete rules", async (t) => {
   assert.equal((await req("workspaces/default", "DELETE")).status, 409);
   const id = (await req("workspaces", "POST", { name: "Co" })).data.id;
   const rules = await all("SELECT event FROM notification_rules WHERE workspace=? ORDER BY event", id);
-  assert.deepEqual(rules.map((x) => x.event), ["collection.expiring", "file.uploaded", "quota.reached"]);
+  assert.deepEqual(rules.map((x) => x.event), ["collection.created", "collection.expiring", "file.uploaded", "quota.reached"]);
+  const defaults = (await req(`workspaces/${id}/notifications`)).data;
+  assert.deepEqual(defaults.filter((x) => x.client).map((x) => x.event), ["collection.created"]);
+  assert.deepEqual((await req("workspaces/default/notifications")).data.filter((x) => x.client).map((x) => x.event), ["collection.created"]);
   assert.equal((await req("workspaces/" + id, "PATCH", { origin: "ftp://x" })).status, 400);
   assert.equal((await req("workspaces/" + id, "PATCH", { notify_emails: ["a@b.co"], origin: "https://x.example.com/a" })).status, 200);
   const got = (await req("workspaces/" + id)).data;
@@ -222,4 +226,26 @@ test("only folder-name conflicts get the folder message; successful changes trig
   await call(`collections/${c.id}/folders`, "POST", { name: "other" });
   assert.equal(waits.length, 1);
   await Promise.all(waits);
+});
+
+test("creating a collection emails its clients the upload link", async (t) => {
+  const { req, mf } = await setup(t);
+  assert.equal((await req("workspaces/default/smtp", "PUT", { ...smtp, origin: "https://files.example.com" })).status, 200);
+  const sent = [];
+  const original = transport.send;
+  transport.send = async (config, message) => void sent.push(message);
+  t.after(() => (transport.send = original));
+  const made = await req("collections", "POST", { name: "Spring shoot", clients: ["a@client.co", "b@client.co"], password: "hush-hush" });
+  await req("collections", "POST", { name: "Internal" });
+  await dispatch(mf.env, { limit: 15 });
+  assert.deepEqual(sent.map((m) => m.to).sort(), ["a@client.co", "b@client.co"]);
+  for (const m of sent) {
+    assert.ok(m.html.includes(`https://files.example.com/s/${made.data.token}`));
+    assert.ok(m.html.includes("cid:logo@folvio"));
+    assert.ok(!m.html.includes("hush-hush") && !m.text.includes("hush-hush"));
+  }
+  await req("workspaces/default/notifications", "PUT", { rules: [{ event: "collection.created", team: false, client: false }] });
+  await req("collections", "POST", { name: "Quiet", clients: ["a@client.co"] });
+  await dispatch(mf.env, { limit: 15 });
+  assert.equal(sent.length, 2);
 });

@@ -13,6 +13,8 @@ Initial pre-release implementation, verified locally and on isolated Cloudflare 
 - Workspaces: one administrator can switch between companies or client groups. Each has its own collections, email settings, notification rules, webhooks, API keys and event log (migration `0004_workspaces.sql`). Existing collections move into the `default` workspace.
 - Events: every meaningful action publishes one event in the same database batch as the change, so rejected or repeated requests publish nothing. Events are readable through `GET /workspaces/:id/events` with cursor paging and kept for 30 days (migration `0005_events.sql`).
 - Email through the workspace's own SMTP server (implicit TLS on 465, STARTTLS elsewhere, never plaintext), with a Send test email button. Team and client notification rules per event, grouped upload emails, and **Request files** emails from a collection or folder.
+- Clients are emailed the upload link when a collection is created with their address, on by default for every workspace (migration `0006_client_notifications.sql`). This also applies to collections created through the API with `clients`. Optional client emails for uploads, expiry, closing and full storage.
+- Branded HTML emails with the Folvio logo embedded in the message.
 - Signed webhooks (`X-Folvio-Signature`, HMAC-SHA256) with six attempts over about 14.5 hours, a delivery log, manual retry, test button and secret rotation.
 - API keys can belong to one workspace. SMTP passwords and webhook secrets are encrypted at rest.
 - The README mark is now the application's logo.

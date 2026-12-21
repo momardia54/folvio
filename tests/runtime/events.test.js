@@ -122,7 +122,7 @@ test("migrations, events, workspace keys, webhooks, retries and SMTP on the Work
     ).results.map((x) => x.name);
     for (const t of ["workspaces", "events", "smtp", "notification_rules", "webhooks", "deliveries"])
       assert.ok(tables.includes(t), "missing table " + t);
-    assert.equal(await count("SELECT count(*) n FROM d1_migrations"), 5);
+    assert.equal(await count("SELECT count(*) n FROM d1_migrations"), 6);
     assert.equal(await count("SELECT count(*) n FROM workspaces WHERE id='default'"), 1);
 
     // 2. Create publishes exactly one event; same-batch guard and meta.changes work in D1.

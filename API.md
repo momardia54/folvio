@@ -72,7 +72,7 @@ A workspace is a company or client group with its own collections, email setting
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/workspaces` | `[{id, name, notify_emails, origin, created}]`, up to 100 |
-| POST | `/workspaces` | `{name}`; returns `201 {id}`. At most 50 workspaces. Full access only. New workspaces notify the team about `file.uploaded`, `collection.expiring` and `quota.reached` |
+| POST | `/workspaces` | `{name}`; returns `201 {id}`. At most 50 workspaces. Full access only. New workspaces notify the team about `file.uploaded`, `collection.expiring` and `quota.reached`, and clients about `collection.created` |
 | GET | `/workspaces/:id` | One workspace |
 | PATCH | `/workspaces/:id` | Any of `name`, `notify_emails` (up to 10 addresses), `origin` (public address such as `https://files.example.com`, or null) |
 | DELETE | `/workspaces/:id` | Only when it has no collections (409 otherwise). Never `default`. Removes its events and keys too |
@@ -97,9 +97,9 @@ Ports 465 (TLS) and 587 or others (STARTTLS) work. If the server does not offer 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/workspaces/:id/notifications` | One row per event type: `{event, label, team, client, client_allowed}` |
-| PUT | `/workspaces/:id/notifications` | `{rules:[{event, team, client}]}`. Rules you omit are unchanged. `client: true` is accepted only where `client_allowed` is true (`file.uploaded`, `collection.expiring`); the PUT returns the full list. Full access only |
+| PUT | `/workspaces/:id/notifications` | `{rules:[{event, team, client}]}`. Rules you omit are unchanged. `client: true` is accepted only where `client_allowed` is true (`collection.created`, `file.uploaded`, `collection.expiring`, `collection.expired`, `quota.reached`); the PUT returns the full list. Full access only |
 
-Team mail goes to the workspace's `notify_emails`. Client mail goes to the collection's `clients`. Client mail says how many files arrived and never lists names. Several `file.uploaded` events in the same collection wait until two minutes pass without a new one (at most 15 minutes) and send as one email.
+Team mail goes to the workspace's `notify_emails`. Client mail goes to the collection's `clients`. `collection.created` reaches the addresses given when the collection is created; for addresses added later, use a file request. Client mail says how many files arrived and never lists names. Several `file.uploaded` events in the same collection wait until two minutes pass without a new one (at most 15 minutes) and send as one email.
 
 ## Requesting files
 

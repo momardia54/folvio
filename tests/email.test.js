@@ -26,7 +26,9 @@ test("every event type renders for the team", () => {
     assert.ok(!/[\r\n]/.test(m.subject));
     assert.ok(m.html.includes("Sent by Acme via Folvio"));
     assert.ok(m.html.includes('href="https://app.test/s/abc"'));
-    assert.ok(!/<script|<img|<link|@import/i.test(m.html));
+    assert.ok(!/<script|<link|@import/i.test(m.html));
+    // The only image is the logo that travels with the message; nothing is loaded remotely.
+    assert.deepEqual(m.html.match(/<img[^>]*src="[^"]*"/g)?.map((x) => x.match(/src="(.*)"/)[1]), ["cid:logo@folvio"]);
   }
 });
 
@@ -62,12 +64,25 @@ test("client emails never show file names", () => {
   assert.match(e.text, /24 hours/);
 });
 
+test("clients get a fitting email for every event they are allowed", () => {
+  for (const type of Object.keys(EVENTS).filter((t) => EVENTS[t].client)) {
+    const m = renderEvent({ type, audience: "client", ...base });
+    assert.ok(m.subject && m.text.includes("Tax 2026"), type);
+    const dead = ["collection.expired", "quota.reached"].includes(type);
+    assert.equal(m.html.includes("https://app.test/s/abc"), !dead, type);
+  }
+  const created = renderEvent({ type: "collection.created", audience: "client", ...base });
+  assert.match(created.text, /Acme created “Tax 2026” for you/);
+  assert.match(created.text, /password/);
+});
+
 test("client emails throw for other types", () => {
   for (const type of [
     "file.deleted",
-    "quota.reached",
+    "file.updated",
+    "folder.created",
     "link.opened",
-    "collection.expired",
+    "collection.updated",
   ])
     assert.throws(() => renderEvent({ type, audience: "client", ...base }));
   assert.throws(() => renderEvent({ type: "nope", audience: "team", ...base }));
@@ -93,7 +108,7 @@ test("hostile values are escaped in HTML", () => {
     folder: evil,
     message: evil,
   });
-  assert.ok(!r.html.includes("<img"));
+  assert.ok(!r.html.includes("<img src=x"));
 });
 
 test("only http(s) links are rendered", () => {

@@ -64,7 +64,7 @@ Press **Request files** on a collection or a folder, add a short message, and Fo
 
 ### Notifications
 
-Choose which events email your team and which email your clients. Uploads, expiry warnings and storage-limit warnings go to your team by default. Clients can receive an optional receipt after uploading and a warning before a collection closes; both are off until you turn them on. Many uploads in a row produce one email, sent a couple of minutes after the last file. Client emails state how many files arrived and never name them, because clients using the same collection cannot see each other's files.
+Choose which events email your team and which email your clients. Uploads, expiry warnings and storage-limit warnings go to your team by default. Clients are emailed the upload link when you create a collection with their address. You can also turn on a receipt after each upload, a warning before a collection closes, and notices when it has closed or run out of storage. Emails carry the Folvio logo and your workspace name. Many uploads in a row produce one email, sent a couple of minutes after the last file. Client emails state how many files arrived and never name them, because clients using the same collection cannot see each other's files.
 
 <p align="center"><img src="assets/screenshots/notifications.png" alt="The notifications page, a table of events with switches for notifying the team and the client"></p>
 
