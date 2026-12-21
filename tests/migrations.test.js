@@ -16,7 +16,7 @@ test("fresh database migrates once under concurrent requests and survives a cold
           "SELECT count(*) AS count FROM d1_migrations",
         ).first()
       ).count,
-      3,
+      6,
     );
     await ensureMigrated({ ...instance.DB });
     assert.equal(
@@ -25,7 +25,7 @@ test("fresh database migrates once under concurrent requests and survives a cold
           "SELECT count(*) AS count FROM d1_migrations",
         ).first()
       ).count,
-      3,
+      6,
     );
     assert.ok(
       await instance.DB.prepare(

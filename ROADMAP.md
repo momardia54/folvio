@@ -22,6 +22,8 @@ This is a plan, not a promise. Order may change.
 - [x] Worker-streamed multipart uploads, exact part sizes and completion verification.
 - [x] File listing, administrator downloads and deletion.
 - [x] API documentation and free-tier deployment guidance.
+- [x] Workspaces with a switcher, workspace-scoped collections and API keys.
+- [x] Events for every action, email notifications, Request files emails, signed webhooks and an events API.
 
 ## Before the first release
 
@@ -48,8 +50,17 @@ This is a plan, not a promise. Order may change.
 - [x] In-process concurrency and failure-injection coverage for reservations, revisions, completion/cancellation and cleanup.
 - [ ] Verify those failure scenarios against the Cloudflare runtime and real R2.
 - [ ] Machine-readable OpenAPI specification checked against the implementation.
-- [ ] Scoped API keys for integrations that do not need full administrator access.
+- [x] API keys limited to one workspace. Read-only keys and per-route scopes are still open.
 - [x] Search loaded files and move/delete selected files using bounded sequential requests.
+
+## Planned after this
+
+- [ ] Verify real SMTP delivery on Workers Free with at least one common provider.
+- [ ] Automatic reminders to clients who have not uploaded.
+- [ ] Custom email branding.
+- [ ] Read-only and per-route API key scopes.
+- [ ] Team accounts with their own logins and workspace access.
+- [ ] An in-app automation builder (n8n, Zapier and Make already work through webhooks and the events API).
 
 ## Towards 1.0
 
@@ -60,7 +71,7 @@ This is a plan, not a promise. Order may change.
 
 ## Outside the current scope
 
-- Multi-user administrator accounts and team billing.
+- Multi-user administrator accounts and team billing (team accounts are listed above as later work, not scheduled).
 - Email-based login or password recovery; credentials are Worker secrets.
 - Server-side media processing, antivirus scanning or ZIP generation inside Workers Free.
 - Unlimited free storage, uploads or guaranteed zero-cost hosting.
